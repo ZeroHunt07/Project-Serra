@@ -10,13 +10,15 @@ let serverProcess = null;
 const PORT = process.env.KESTREL_PORT || 3456;
 const BASE_URL = `http://127.0.0.1:${PORT}`;
 
-function getCornerBounds(corner = 'bottom-right', width = 440, height = 560) {
+function getRightSidebarBounds(width = 440) {
   const display = screen.getPrimaryDisplay();
   const { x, y, width: sw, height: sh } = display.workArea;
-  const margin = 12;
-  const posX = corner === 'bottom-left' ? x + margin : x + sw - width - margin;
-  const posY = y + sh - height - margin;
-  return { x: posX, y: posY, width, height };
+  return {
+    x: x + sw - width,
+    y: y,
+    width: width,
+    height: sh,
+  };
 }
 
 function waitForServer(url, timeoutMs = 15000) {
@@ -57,7 +59,7 @@ function startBackendServer() {
 }
 
 function createOrbWindow() {
-  const bounds = getCornerBounds('bottom-right', 440, 560);
+  const bounds = getRightSidebarBounds(440);
   orbWindow = new BrowserWindow({
     ...bounds,
     frame: false,
@@ -65,8 +67,8 @@ function createOrbWindow() {
     alwaysOnTop: true,
     skipTaskbar: true,
     resizable: false,
-    hasShadow: false,
-    type: process.platform === 'linux' ? 'dock' : undefined,
+    hasShadow: true,
+    type: process.platform === 'linux' ? 'utility' : undefined,
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
@@ -134,13 +136,13 @@ function createTray() {
     `data:image/svg+xml;base64,${Buffer.from(svgIcon).toString('base64')}`
   );
   tray = new Tray(icon);
-  tray.setToolTip('Kestrel Linux Assistant (Alt+Space)');
+  tray.setToolTip('Serra Executive Assistant (Alt+S / "Hey Serra")');
 
   const menu = Menu.buildFromTemplate([
-    { label: 'Wake / Hide Corner Circle (Alt+Space)', click: toggleOrbVisibility },
+    { label: 'Wake / Hide Serra (Alt+S)', click: toggleOrbVisibility },
     { label: 'Open Full Workspace', click: openWorkspaceWindow },
     { type: 'separator' },
-    { label: 'Quit Kestrel', click: () => app.quit() },
+    { label: 'Quit Serra', click: () => app.quit() },
   ]);
   tray.setContextMenu(menu);
   tray.on('click', toggleOrbVisibility);
@@ -157,8 +159,9 @@ app.whenReady().then(async () => {
   createOrbWindow();
   createTray();
 
+  globalShortcut.register('Alt+S', toggleOrbVisibility);
+  globalShortcut.register('CommandOrControl+Shift+S', toggleOrbVisibility);
   globalShortcut.register('Alt+Space', toggleOrbVisibility);
-  globalShortcut.register('CommandOrControl+Shift+Space', toggleOrbVisibility);
 
   ipcMain.on('kestrel:hide-orb', () => {
     if (orbWindow && !orbWindow.isDestroyed()) orbWindow.hide();
@@ -175,9 +178,9 @@ app.whenReady().then(async () => {
     openWorkspaceWindow();
   });
 
-  ipcMain.on('kestrel:set-corner', (_ev, corner) => {
+  ipcMain.on('kestrel:set-corner', (_ev, _corner) => {
     if (orbWindow && !orbWindow.isDestroyed()) {
-      const bounds = getCornerBounds(corner === 'bottom-left' ? 'bottom-left' : 'bottom-right');
+      const bounds = getRightSidebarBounds(440);
       orbWindow.setBounds(bounds);
     }
   });

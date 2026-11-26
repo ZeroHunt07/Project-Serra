@@ -1,7 +1,7 @@
 {
-  "name": "kestrel-linux-desktop",
+  "name": "serra-linux-desktop",
   "version": "1.0.0",
-  "description": "Kestrel native Linux desktop assistant with a corner voice circle",
+  "description": "Serra native Linux executive desktop assistant with a corner voice circle",
   "main": "main.cjs",
   "scripts": {
     "start": "electron .",
@@ -12,8 +12,8 @@
     "electron-builder": "^25.1.8"
   },
   "build": {
-    "appId": "dev.kestrel.assistant",
-    "productName": "Kestrel",
+    "appId": "dev.serra.assistant",
+    "productName": "Serra",
     "directories": {
       "output": "../dist-linux"
     },

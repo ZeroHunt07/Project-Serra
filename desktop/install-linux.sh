@@ -4,7 +4,7 @@ set -euo pipefail
 APP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$APP_DIR"
 
-echo "Installing Kestrel Linux Desktop Assistant in $APP_DIR..."
+echo "Installing Serra Linux Desktop Assistant in $APP_DIR..."
 
 if ! command -v node >/dev/null 2>&1; then
   echo "Error: Node.js (>= 20) is required. Install Node.js first."
@@ -21,10 +21,10 @@ npm install
 # Register native desktop entry in ~/.local/share/applications
 DESKTOP_DIR="$HOME/.local/share/applications"
 mkdir -p "$DESKTOP_DIR"
-cat > "$DESKTOP_DIR/kestrel.desktop" <<EOF
+cat > "$DESKTOP_DIR/serra.desktop" <<EOF
 [Desktop Entry]
-Name=Kestrel
-Comment=Minimalist Linux desktop voice assistant
+Name=Serra
+Comment=Executive Linux voice assistant (Hey Serra / Alt+S)
 Exec=bash -c "cd '$APP_DIR/desktop' && npx electron ."
 Icon=utilities-terminal
 Terminal=false
@@ -33,6 +33,6 @@ Categories=Utility;
 StartupNotify=false
 EOF
 
-echo "Installed kestrel.desktop to $DESKTOP_DIR/kestrel.desktop"
-echo "Starting Kestrel native corner assistant..."
+echo "Installed serra.desktop to $DESKTOP_DIR/serra.desktop"
+echo "Starting Serra native corner assistant..."
 exec npx electron .
