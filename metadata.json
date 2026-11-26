@@ -1,0 +1,6 @@
+{
+  "name": "Kestrel — Linux Desktop Assistant",
+  "description": "Minimalist Linux-native desktop assistant with a corner voice circle that hides and awakes to find folders, run commands, remember notes, make reports, and summarize your apps.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

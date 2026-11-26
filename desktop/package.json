@@ -1,0 +1,32 @@
+{
+  "name": "kestrel-linux-desktop",
+  "version": "1.0.0",
+  "description": "Kestrel native Linux desktop assistant with a corner voice circle",
+  "main": "main.cjs",
+  "scripts": {
+    "start": "electron .",
+    "package:linux": "electron-builder --linux AppImage deb"
+  },
+  "devDependencies": {
+    "electron": "^35.0.0",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "dev.kestrel.assistant",
+    "productName": "Kestrel",
+    "directories": {
+      "output": "../dist-linux"
+    },
+    "files": [
+      "main.cjs",
+      "preload.cjs"
+    ],
+    "linux": {
+      "category": "Utility",
+      "target": [
+        "AppImage",
+        "deb"
+      ]
+    }
+  }
+}
