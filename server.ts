@@ -17,13 +17,19 @@ import {
   updateSettings,
 } from './server/store.ts';
 import {
+  copyPath,
+  createDirectory,
+  deletePath,
   describePath,
+  editFileSnippet,
   findFoldersAndFiles,
   getLinuxSystemSummary,
   listDirectory,
+  moveOrRenamePath,
   readFileSnippet,
   runSafeLinuxCommand,
   scanAppsInWorkspace,
+  writeFileContent,
 } from './server/linuxTools.ts';
 import {
   generateRichAppSummaries,
@@ -31,6 +37,7 @@ import {
   synthesizeSpeechBase64,
   transcribeAudioBase64,
 } from './server/geminiAssistant.ts';
+import { shutdownNeedle } from './server/needleClient.ts';
 
 async function startServer() {
   const app = express();
@@ -98,6 +105,38 @@ async function startServer() {
       res.json(readFileSnippet(filePath, startLine, lineCount));
     } catch (err: unknown) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to read file' });
+    }
+  });
+
+  app.post('/api/fs/write', (req, res) => {
+    try {
+      const filePath = String(req.body?.filePath || '');
+      const content = String(req.body?.content ?? '');
+      const append = Boolean(req.body?.append);
+      const data = writeFileContent(filePath, content, append);
+      res.json(data);
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to write file' });
+    }
+  });
+
+  app.post('/api/fs/mkdir', (req, res) => {
+    try {
+      const dirPath = String(req.body?.dirPath || '');
+      const data = createDirectory(dirPath);
+      res.json(data);
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to create directory' });
+    }
+  });
+
+  app.delete('/api/fs/delete', (req, res) => {
+    try {
+      const targetPath = String(req.body?.targetPath || req.query.path || '');
+      const data = deletePath(targetPath);
+      res.json(data);
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to delete path' });
     }
   });
 
@@ -229,7 +268,8 @@ async function startServer() {
         return;
       }
       const audioBase64 = await synthesizeSpeechBase64(text);
-      res.json({ audioBase64, mimeType: 'audio/wav' });
+      // edge-tts outputs MP3 — always send mpeg MIME so client plays it correctly
+      res.json({ audioBase64, mimeType: audioBase64 ? 'audio/mpeg' : 'audio/wav' });
     } catch (err: unknown) {
       res.status(500).json({
         error: err instanceof Error ? err.message : 'Speech synthesis failed',
@@ -302,8 +342,12 @@ async function startServer() {
   }
 
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`Kestrel Linux Desktop Assistant running at http://localhost:${PORT}`);
+    console.log(`Serra Executive Assistant running at http://localhost:${PORT}`);
   });
+
+  // Gracefully shut down the Needle sidecar on exit
+  process.on('SIGTERM', () => { shutdownNeedle(); process.exit(0); });
+  process.on('SIGINT',  () => { shutdownNeedle(); process.exit(0); });
 }
 
 startServer().catch((err) => {

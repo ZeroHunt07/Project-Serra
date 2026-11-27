@@ -70,10 +70,16 @@ export default function App() {
     return () => clearInterval(timer);
   }, []);
 
-  // Global keyboard shortcuts: Alt+Space or Ctrl+K to toggle wake/hide, Esc to hide
+  // Global keyboard shortcuts: Alt+S, Ctrl+Shift+S, Alt+Space, or Ctrl+K to toggle wake/hide Serra
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.altKey && e.code === 'Space') || ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k')) {
+      const isWakeKey =
+        (e.altKey && (e.code === 'KeyS' || e.key.toLowerCase() === 's')) ||
+        ((e.ctrlKey || e.metaKey) && e.shiftKey && (e.code === 'KeyS' || e.key.toLowerCase() === 's')) ||
+        (e.altKey && e.code === 'Space') ||
+        ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k');
+
+      if (isWakeKey) {
         e.preventDefault();
         setOrbAwake((prev) => !prev);
       } else if (e.key === 'Escape' && orbAwake) {
@@ -119,7 +125,7 @@ export default function App() {
           setOrbAwake(false);
         }
       } catch (err: unknown) {
-        setLoadError(err instanceof Error ? err.message : 'Unable to connect to Kestrel server');
+        setLoadError(err instanceof Error ? err.message : 'Unable to connect to Serra server');
       } finally {
         setLoading(false);
       }
@@ -142,9 +148,9 @@ export default function App() {
     setIsProcessing(true);
 
     try {
-      const historyPayload = messages.slice(-10).map((m) => ({
+      const historyPayload = messages.slice(-6).map((m) => ({
         role: m.role,
-        text: m.text,
+        text: m.text.length > 400 ? m.text.slice(0, 400) + '...' : m.text,
       }));
       const res = await fetch('/api/assistant/chat', {
         method: 'POST',
@@ -253,20 +259,20 @@ export default function App() {
     );
   }
 
-  // Minimalist Corner Desktop Overlay Mode (Browser Preview)
+  // Minimalist Desktop Overlay Mode (Browser Preview)
   if (cornerMode) {
     return (
-      <div className="min-h-screen bg-[#090B0F] text-slate-100 relative overflow-hidden flex flex-col justify-between p-6">
+      <div className="min-h-screen bg-[#0e0e10] text-zinc-100 relative overflow-hidden flex flex-col justify-between p-8">
         <div className="flex items-center justify-between">
-          <div className="flex items-center gap-3 text-xs text-slate-400">
-            <span className="font-display font-semibold text-slate-200 text-sm">Kestrel</span>
+          <div className="flex items-center gap-3 text-xs text-zinc-400">
+            <span className="font-semibold text-zinc-200 text-sm tracking-wider uppercase">Serra</span>
             <span aria-hidden="true">·</span>
             <span className="font-mono">{system?.hostname || 'linux'}</span>
           </div>
           <button
             type="button"
             onClick={() => setCornerMode(false)}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-200 bg-[#12151C] border border-white/10 rounded-lg hover:bg-[#191E29] transition-colors"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-zinc-300 bg-zinc-900 border border-zinc-800 rounded-lg hover:bg-zinc-800 hover:text-white transition-colors"
           >
             <Maximize2 className="w-3.5 h-3.5" />
             Open Workspace
@@ -274,17 +280,17 @@ export default function App() {
         </div>
 
         <div className="my-auto max-w-md space-y-3 select-none">
-          <div className="text-5xl font-display font-semibold tracking-tight text-slate-100/90 tabular-nums">
+          <div className="text-6xl font-light tracking-tight text-zinc-200 tabular-nums">
             {clockText}
           </div>
-          <p className="text-sm text-slate-400 leading-relaxed">
-            Corner overlay active. Click the circle in the corner or press{' '}
-            <span className="font-mono text-slate-200">Alt+Space</span> to wake Kestrel, and{' '}
-            <span className="font-mono text-slate-200">Esc</span> to hide it.
+          <p className="text-sm text-zinc-400 leading-relaxed">
+            Minimal voice interface active on the right. Tap the center orb, or press{' '}
+            <span className="font-mono text-zinc-200 bg-zinc-900 px-1.5 py-0.5 rounded border border-zinc-800">Space</span> /{' '}
+            <span className="font-mono text-zinc-200 bg-zinc-900 px-1.5 py-0.5 rounded border border-zinc-800">Alt+S</span> to speak to Serra.
           </p>
         </div>
 
-        <div className="text-xs text-slate-500 font-mono truncate">
+        <div className="text-xs text-zinc-600 font-mono truncate">
           {system?.workspaceRoot || ''}
         </div>
 
@@ -312,7 +318,7 @@ export default function App() {
         <div className="p-4 space-y-6">
           <div className="flex items-center justify-between px-2 pt-1">
             <span className="font-display text-lg font-semibold tracking-tight text-slate-100 whitespace-nowrap">
-              Kestrel
+              Serra
             </span>
             <button
               type="button"
@@ -427,7 +433,7 @@ export default function App() {
                         type="text"
                         value={overviewInput}
                         onChange={(e) => setOverviewInput(e.target.value)}
-                        placeholder="Ask Kestrel to do work (e.g. Find my app folders, summarize what I built, remember a note, or run git status)…"
+                        placeholder="Ask Serra to do work (e.g. Find my app folders, summarize what I built, or run commands)…"
                         className="flex-1 bg-transparent px-2.5 py-2 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none"
                       />
                       <button
@@ -435,7 +441,7 @@ export default function App() {
                         disabled={!overviewInput.trim() || isProcessing}
                         className="px-4 py-2 text-xs font-semibold bg-slate-100 text-slate-950 rounded-lg hover:bg-white disabled:opacity-40 transition-colors whitespace-nowrap"
                       >
-                        {isProcessing ? 'Working…' : 'Ask Kestrel'}
+                        {isProcessing ? 'Working…' : 'Ask Serra'}
                       </button>
                     </form>
                   </div>
@@ -502,7 +508,7 @@ export default function App() {
                         <span>Find Folders & Describe Projects</span>
                       </div>
                       <p className="text-xs text-slate-400 leading-relaxed">
-                        Browse your Linux directories, search recursively for folders or files, and ask Kestrel to explain any folder.
+                        Browse your Linux directories, search recursively for folders or files, and ask Serra to inspect any folder.
                       </p>
                     </button>
 
@@ -564,7 +570,7 @@ export default function App() {
                       </div>
                       {!state?.memories.length ? (
                         <p className="text-xs text-slate-500 py-4">
-                          No memories saved yet. Ask Kestrel to remember anything for you.
+                          No memories saved yet. Ask Serra to remember anything for you.
                         </p>
                       ) : (
                         <div className="divide-y divide-white/[0.06]">
@@ -593,7 +599,7 @@ export default function App() {
                       </div>
                       {!state?.reports.length ? (
                         <p className="text-xs text-slate-500 py-4">
-                          No reports generated yet. Ask Kestrel to write a report on your workspace or apps.
+                          No reports generated yet. Ask Serra to write a report on your workspace or apps.
                         </p>
                       ) : (
                         <div className="divide-y divide-white/[0.06]">

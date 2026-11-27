@@ -83,6 +83,7 @@ export interface ToolTraceEntry {
   args: Record<string, unknown>;
   ok: boolean;
   summary: string;
+  result?: unknown;
 }
 
 export interface ChatMessage {

@@ -76,6 +76,26 @@ const ALLOWED_BINARIES = new Set([
   'touch',
   'cp',
   'mv',
+  'rm',
+  'rmdir',
+  'tar',
+  'gzip',
+  'gunzip',
+  'zip',
+  'unzip',
+  'sed',
+  'awk',
+  'cut',
+  'sort',
+  'uniq',
+  'diff',
+  'patch',
+  'echo',
+  'printf',
+  'jq',
+  'tee',
+  'curl',
+  'wget',
 ]);
 
 export function isSensitiveName(name: string): boolean {
@@ -286,6 +306,130 @@ export function readFileSnippet(
     content: slice.join('\n'),
     truncated: from + count < lines.length,
   };
+}
+
+function checkNotProtectedRoot(resolved: string) {
+  const home = path.resolve(os.homedir());
+  const cwd = path.resolve(process.cwd());
+  const root = path.resolve('/');
+  if (resolved === home || resolved === cwd || resolved === root) {
+    throw new Error(`Modifying or deleting root directory (${resolved}) is strictly forbidden.`);
+  }
+}
+
+export function writeFileContent(
+  filePath: string,
+  content: string,
+  append = false
+): { path: string; sizeBytes: number; written: boolean } {
+  const resolved = resolveSafePath(filePath);
+  checkNotProtectedRoot(resolved);
+
+  const parentDir = path.dirname(resolved);
+  if (!fs.existsSync(parentDir)) {
+    fs.mkdirSync(parentDir, { recursive: true });
+  }
+
+  if (append && fs.existsSync(resolved)) {
+    fs.appendFileSync(resolved, content, 'utf-8');
+  } else {
+    fs.writeFileSync(resolved, content, 'utf-8');
+  }
+
+  const stat = fs.statSync(resolved);
+  return { path: resolved, sizeBytes: stat.size, written: true };
+}
+
+export function editFileSnippet(
+  filePath: string,
+  targetText: string,
+  replacementText: string
+): { path: string; replacements: number; success: boolean } {
+  const resolved = resolveSafePath(filePath);
+  checkNotProtectedRoot(resolved);
+
+  if (!fs.existsSync(resolved)) {
+    throw new Error(`File not found: ${resolved}`);
+  }
+
+  const content = fs.readFileSync(resolved, 'utf-8');
+  if (!content.includes(targetText)) {
+    throw new Error(`Target text to replace was not found in ${resolved}`);
+  }
+
+  const updated = content.replaceAll(targetText, replacementText);
+  fs.writeFileSync(resolved, updated, 'utf-8');
+
+  return { path: resolved, replacements: 1, success: true };
+}
+
+export function createDirectory(dirPath: string): { path: string; created: boolean } {
+  const resolved = resolveSafePath(dirPath);
+  if (!fs.existsSync(resolved)) {
+    fs.mkdirSync(resolved, { recursive: true });
+  }
+  return { path: resolved, created: true };
+}
+
+export function moveOrRenamePath(
+  sourcePath: string,
+  destinationPath: string
+): { source: string; destination: string; moved: boolean } {
+  const src = resolveSafePath(sourcePath);
+  const dest = resolveSafePath(destinationPath);
+  checkNotProtectedRoot(src);
+  checkNotProtectedRoot(dest);
+
+  if (!fs.existsSync(src)) {
+    throw new Error(`Source path does not exist: ${src}`);
+  }
+
+  const parentDir = path.dirname(dest);
+  if (!fs.existsSync(parentDir)) {
+    fs.mkdirSync(parentDir, { recursive: true });
+  }
+
+  fs.renameSync(src, dest);
+  return { source: src, destination: dest, moved: true };
+}
+
+export function copyPath(
+  sourcePath: string,
+  destinationPath: string
+): { source: string; destination: string; copied: boolean } {
+  const src = resolveSafePath(sourcePath);
+  const dest = resolveSafePath(destinationPath);
+  checkNotProtectedRoot(dest);
+
+  if (!fs.existsSync(src)) {
+    throw new Error(`Source path does not exist: ${src}`);
+  }
+
+  const parentDir = path.dirname(dest);
+  if (!fs.existsSync(parentDir)) {
+    fs.mkdirSync(parentDir, { recursive: true });
+  }
+
+  fs.cpSync(src, dest, { recursive: true });
+  return { source: src, destination: dest, copied: true };
+}
+
+export function deletePath(targetPath: string): { path: string; deleted: boolean } {
+  const resolved = resolveSafePath(targetPath);
+  checkNotProtectedRoot(resolved);
+
+  if (!fs.existsSync(resolved)) {
+    return { path: resolved, deleted: false };
+  }
+
+  const stat = fs.statSync(resolved);
+  if (stat.isDirectory()) {
+    fs.rmSync(resolved, { recursive: true, force: true });
+  } else {
+    fs.unlinkSync(resolved);
+  }
+
+  return { path: resolved, deleted: true };
 }
 
 export function describePath(targetPath?: string): Record<string, unknown> {

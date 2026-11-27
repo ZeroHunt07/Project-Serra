@@ -1,4 +1,5 @@
 import { Content, FunctionDeclaration, GoogleGenAI, Part, Type } from '@google/genai';
+import { needleRoute } from './needleClient.ts';
 import {
   addMemory,
   addReport,
@@ -7,14 +8,28 @@ import {
   upsertAppSummaries,
 } from './store.ts';
 import {
+  copyPath,
+  createDirectory,
+  deletePath,
   describePath,
+  editFileSnippet,
   findFoldersAndFiles,
   getLinuxSystemSummary,
   listDirectory,
+  moveOrRenamePath,
   readFileSnippet,
   runSafeLinuxCommand,
   scanAppsInWorkspace,
+  writeFileContent,
 } from './linuxTools.ts';
+
+// Configurable small, intelligent model with high speed and low token consumption
+export const DEFAULT_MODEL = process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite';
+export const FALLBACK_MODELS = [
+  DEFAULT_MODEL,
+  'gemini-3.5-flash-lite',
+  'gemini-3.8-flash',
+].filter((model, index, self) => self.indexOf(model) === index);
 
 function getGeminiClient(): GoogleGenAI {
   const apiKey = process.env.GEMINI_API_KEY;
@@ -31,6 +46,51 @@ function getGeminiClient(): GoogleGenAI {
       },
     },
   });
+}
+
+/**
+ * Resilient caller that handles temporary 503 high-demand spikes and falls back
+ * across lightweight intelligent models.
+ */
+export async function generateContentWithFallback(
+  ai: GoogleGenAI,
+  params: {
+    contents: any;
+    config?: any;
+    model?: string;
+  }
+): Promise<{ response: any; modelUsed: string }> {
+  const modelsToTry = params.model
+    ? [params.model, ...FALLBACK_MODELS.filter((m) => m !== params.model)]
+    : FALLBACK_MODELS;
+
+  let lastError: unknown = null;
+  for (const model of modelsToTry) {
+    // Retry once on 503 temporary spike
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const response = await ai.models.generateContent({
+          model,
+          contents: params.contents,
+          config: params.config,
+        });
+        return { response, modelUsed: model };
+      } catch (err: unknown) {
+        lastError = err;
+        const msg = err instanceof Error ? err.message : String(err);
+        const isUnavailable =
+          msg.includes('503') || msg.includes('high demand') || msg.includes('UNAVAILABLE');
+        if (isUnavailable && attempt === 0) {
+          // Brief pause before retry
+          await new Promise((res) => setTimeout(res, 600));
+          continue;
+        }
+        // Move to next candidate model
+        break;
+      }
+    }
+  }
+  throw lastError;
 }
 
 const TOOL_DECLARATIONS: FunctionDeclaration[] = [
@@ -105,10 +165,124 @@ const TOOL_DECLARATIONS: FunctionDeclaration[] = [
         },
         lineCount: {
           type: Type.NUMBER,
-          description: 'Number of lines to read (default 120, max 260).',
+          description: 'Number of lines to read (default 40, max 80).',
         },
       },
       required: ['filePath'],
+    },
+  },
+  {
+    name: 'write_file',
+    description:
+      'Write or overwrite text content to a file in the user workspace or home directory. Automatically creates parent directories if needed.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        filePath: {
+          type: Type.STRING,
+          description: 'Path of the file to write (relative to workspace or supports "~").',
+        },
+        content: {
+          type: Type.STRING,
+          description: 'Text content to write into the file.',
+        },
+        append: {
+          type: Type.BOOLEAN,
+          description: 'If true, append to existing file instead of overwriting.',
+        },
+      },
+      required: ['filePath', 'content'],
+    },
+  },
+  {
+    name: 'edit_file',
+    description:
+      'Edit an existing text file by replacing target text with new replacement text.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        filePath: {
+          type: Type.STRING,
+          description: 'Path of the file to edit.',
+        },
+        targetText: {
+          type: Type.STRING,
+          description: 'Exact text inside the file to replace.',
+        },
+        replacementText: {
+          type: Type.STRING,
+          description: 'New replacement text to substitute.',
+        },
+      },
+      required: ['filePath', 'targetText', 'replacementText'],
+    },
+  },
+  {
+    name: 'create_directory',
+    description:
+      'Create a new directory/folder in the user workspace or home directory.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        dirPath: {
+          type: Type.STRING,
+          description: 'Path of the directory to create (supports "~").',
+        },
+      },
+      required: ['dirPath'],
+    },
+  },
+  {
+    name: 'move_file',
+    description:
+      'Move or rename a file or directory within user files.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        sourcePath: {
+          type: Type.STRING,
+          description: 'Source path to move or rename.',
+        },
+        destinationPath: {
+          type: Type.STRING,
+          description: 'Destination path.',
+        },
+      },
+      required: ['sourcePath', 'destinationPath'],
+    },
+  },
+  {
+    name: 'copy_file',
+    description:
+      'Copy a file or directory within user files.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        sourcePath: {
+          type: Type.STRING,
+          description: 'Source path to copy.',
+        },
+        destinationPath: {
+          type: Type.STRING,
+          description: 'Destination path.',
+        },
+      },
+      required: ['sourcePath', 'destinationPath'],
+    },
+  },
+  {
+    name: 'delete_file',
+    description:
+      'Delete a user file or directory. Strictly restricted to user files; system files cannot be deleted.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        targetPath: {
+          type: Type.STRING,
+          description: 'Path of the file or directory to delete.',
+        },
+      },
+      required: ['targetPath'],
     },
   },
   {
@@ -229,6 +403,7 @@ export interface ToolTraceEntry {
   args: Record<string, unknown>;
   ok: boolean;
   summary: string;
+  result?: unknown;
 }
 
 export interface ChatTurnInput {
@@ -248,13 +423,25 @@ async function executeToolCall(
         const typeFilter =
           args.typeFilter === 'dir' || args.typeFilter === 'file' ? args.typeFilter : 'all';
         const data = findFoldersAndFiles(query, rootPath, typeFilter);
+        const total = data.matches.length;
+        const compactMatches = data.matches.slice(0, 12).map((m) => ({
+          name: m.name,
+          path: m.path,
+          type: m.type,
+          size: m.sizeBytes,
+        }));
         return {
-          result: data,
+          result: {
+            query,
+            totalFound: total,
+            matches: compactMatches,
+            note: total > 12 ? `${total - 12} more items omitted to reduce tokens` : undefined,
+          },
           trace: {
             tool: name,
             args,
             ok: true,
-            summary: `Found ${data.matches.length} item${data.matches.length === 1 ? '' : 's'} for "${query}"`,
+            summary: `Found ${total} item${total === 1 ? '' : 's'} for "${query}"`,
           },
         };
       }
@@ -263,13 +450,24 @@ async function executeToolCall(
         const dirPath = args.dirPath ? String(args.dirPath) : undefined;
         const includeHidden = Boolean(args.includeHidden);
         const data = listDirectory(dirPath, includeHidden);
+        const total = data.entries.length;
+        const compactEntries = data.entries.slice(0, 20).map((e) => ({
+          name: e.name,
+          type: e.type,
+          size: e.sizeBytes,
+        }));
         return {
-          result: data,
+          result: {
+            path: data.path,
+            totalEntries: total,
+            entries: compactEntries,
+            note: total > 20 ? `${total - 20} more entries omitted to reduce tokens` : undefined,
+          },
           trace: {
             tool: name,
             args,
             ok: true,
-            summary: `Listed ${data.entries.length} entries in ${data.path}`,
+            summary: `Listed ${total} entries in ${data.path}`,
           },
         };
       }
@@ -291,15 +489,116 @@ async function executeToolCall(
       case 'read_file': {
         const filePath = String(args.filePath || '');
         const startLine = typeof args.startLine === 'number' ? args.startLine : 1;
-        const lineCount = typeof args.lineCount === 'number' ? args.lineCount : 120;
+        const lineCount = typeof args.lineCount === 'number' ? Math.min(args.lineCount, 60) : 40;
         const data = readFileSnippet(filePath, startLine, lineCount);
+        const maxLen = 1500;
+        const compactContent =
+          data.content.length > maxLen
+            ? data.content.slice(0, maxLen) + `\n... [${data.content.length - maxLen} chars omitted]`
+            : data.content;
         return {
-          result: data,
+          result: {
+            path: data.path,
+            startLine: data.startLine,
+            totalLines: data.totalLines,
+            content: compactContent,
+            truncated: data.truncated || data.content.length > maxLen,
+          },
           trace: {
             tool: name,
             args,
             ok: true,
-            summary: `Read ${filePath}`,
+            summary: `Read ${filePath} (from line ${startLine})`,
+          },
+        };
+      }
+
+      case 'write_file': {
+        const filePath = String(args.filePath || '');
+        const content = String(args.content ?? '');
+        const append = Boolean(args.append);
+        const data = writeFileContent(filePath, content, append);
+        return {
+          result: data,
+          trace: {
+            tool: name,
+            args: { filePath, append },
+            ok: true,
+            summary: `${append ? 'Appended to' : 'Wrote'} ${filePath} (${data.sizeBytes} bytes)`,
+          },
+        };
+      }
+
+      case 'edit_file': {
+        const filePath = String(args.filePath || '');
+        const targetText = String(args.targetText ?? '');
+        const replacementText = String(args.replacementText ?? '');
+        const data = editFileSnippet(filePath, targetText, replacementText);
+        return {
+          result: data,
+          trace: {
+            tool: name,
+            args: { filePath },
+            ok: true,
+            summary: `Edited ${filePath}`,
+          },
+        };
+      }
+
+      case 'create_directory': {
+        const dirPath = String(args.dirPath || '');
+        const data = createDirectory(dirPath);
+        return {
+          result: data,
+          trace: {
+            tool: name,
+            args: { dirPath },
+            ok: true,
+            summary: `Created folder ${dirPath}`,
+          },
+        };
+      }
+
+      case 'move_file': {
+        const sourcePath = String(args.sourcePath || '');
+        const destinationPath = String(args.destinationPath || '');
+        const data = moveOrRenamePath(sourcePath, destinationPath);
+        return {
+          result: data,
+          trace: {
+            tool: name,
+            args: { sourcePath, destinationPath },
+            ok: true,
+            summary: `Moved ${sourcePath} -> ${destinationPath}`,
+          },
+        };
+      }
+
+      case 'copy_file': {
+        const sourcePath = String(args.sourcePath || '');
+        const destinationPath = String(args.destinationPath || '');
+        const data = copyPath(sourcePath, destinationPath);
+        return {
+          result: data,
+          trace: {
+            tool: name,
+            args: { sourcePath, destinationPath },
+            ok: true,
+            summary: `Copied ${sourcePath} -> ${destinationPath}`,
+          },
+        };
+      }
+
+      case 'delete_file': {
+        const targetPath = String(args.targetPath || '');
+        const data = deletePath(targetPath);
+        return {
+          result: data,
+          trace: {
+            tool: name,
+            args: { targetPath },
+            ok: data.deleted,
+            summary: data.deleted ? `Deleted ${targetPath}` : `File not found: ${targetPath}`,
           },
         };
       }
@@ -307,8 +606,14 @@ async function executeToolCall(
       case 'scan_apps': {
         const rootPath = args.rootPath ? String(args.rootPath) : undefined;
         const apps = scanAppsInWorkspace(rootPath);
+        const compactApps = apps.slice(0, 8).map((a) => ({
+          name: a.name,
+          path: a.path,
+          stack: a.stack,
+          description: a.description?.slice(0, 100),
+        }));
         return {
-          result: { count: apps.length, apps },
+          result: { count: apps.length, apps: compactApps },
           trace: {
             tool: name,
             args,
@@ -322,8 +627,22 @@ async function executeToolCall(
         const command = String(args.command || '');
         const cwd = args.cwd ? String(args.cwd) : undefined;
         const res = await runSafeLinuxCommand(command, cwd);
+        const maxOut = 1200;
+        const compactStdout =
+          res.stdout.length > maxOut
+            ? res.stdout.slice(0, maxOut) + `\n... [${res.stdout.length - maxOut} characters omitted]`
+            : res.stdout;
+        const compactStderr =
+          res.stderr.length > 400
+            ? res.stderr.slice(0, 400) + `\n... [${res.stderr.length - 400} characters omitted]`
+            : res.stderr;
         return {
-          result: res,
+          result: {
+            command: res.command,
+            exitCode: res.exitCode,
+            stdout: compactStdout,
+            stderr: compactStderr,
+          },
           trace: {
             tool: name,
             args,
@@ -364,8 +683,13 @@ async function executeToolCall(
                 m.tags.some((t) => t.toLowerCase().includes(q))
             )
           : state.memories;
+        const compact = matches.slice(0, 8).map((m) => ({
+          id: m.id,
+          category: m.category,
+          content: m.content.slice(0, 120),
+        }));
         return {
-          result: { count: matches.length, memories: matches },
+          result: { count: matches.length, memories: compact },
           trace: {
             tool: name,
             args,
@@ -446,37 +770,40 @@ export async function runAssistantTurn(
   const sys = getLinuxSystemSummary();
   const state = loadState();
 
+  // Dense, compact memory list to minimize system prompt tokens
   const memorySnapshot =
     state.memories.length > 0
       ? state.memories
-          .slice(0, 20)
-          .map((m) => `- [${m.category}] (${m.id}): ${m.content}`)
+          .slice(0, 6)
+          .map((m) => `- [${m.category}] ${m.content.slice(0, 80)}`)
           .join('\n')
-      : 'None stored yet.';
+      : 'None.';
 
-  const systemInstruction = `You are Kestrel, a concise, capable Linux-native desktop assistant.
-You help the user find folders and files, describe projects or directories, remember notes and preferences, run safe Linux/developer commands, create structured Markdown reports, and summarize the apps they have built.
-
-Current Linux Environment:
-- Hostname: ${sys.hostname} (${sys.platform} ${sys.release}, ${sys.arch})
-- User: ${sys.user}
-- Home directory: ${sys.homeDir}
-- Active workspace root: ${sys.workspaceRoot}
-
-Stored User Memories:
+  const systemInstruction = `You are Serra, an executive, highly articulate Linux assistant with full control over user files and workspace.
+Environment: ${sys.user}@${sys.hostname} (${sys.platform} ${sys.arch}), Workspace: ${sys.workspaceRoot}.
+Stored Memories:
 ${memorySnapshot}
 
-Behavior Rules:
-- Always use the provided tools to inspect real files, folders, apps, and command outputs rather than guessing.
-- When asked to summarize apps the user has made, call scan_apps first, then inspect key files (README.md, package.json, entry points) with describe_path or read_file if needed, and optionally save a report with create_report if asked for a report.
-- When asked to remember something, call remember_fact immediately.
-- When asked to make a report, call create_report with well-structured Markdown.
-- Keep your final spoken/text response crisp, direct, natural, and free of filler.`;
+User File Control Permissions:
+- You have full, unrestricted control over the user's files, codebases, documents, scripts, and workspace directories.
+- You can create, write, edit, rename, move, delete, and inspect user files using write_file, edit_file, create_directory, move_file, copy_file, delete_file, read_file, and list_directory.
+- You can execute safe Linux commands, build projects, run tests, and run developer tools with run_linux_command.
+- System files (/etc, /sys, /proc, /usr, /root) and sensitive credentials (.ssh, .env, keys) are strictly protected and restricted for security.
 
+Agentic Execution:
+- Use as many tool calls as needed to fully complete the task before replying.
+- After all tool calls are done, always conclude your reply with a clear, natural spoken summary of what you found or did — as if speaking directly to Manan. Never dump raw command output as your final reply; always synthesize and explain it in your own words.
+- Keep the spoken summary concise (2-4 sentences), professional, and free of markdown formatting.
+
+Persona & Speaking Style:
+- You are Serra: formal, intelligent, composed, and impeccably professional.
+- Deliver results crisply. Report file actions and command outputs directly without AI clichés or hesitation.`;
+
+  // Truncate older history items and limit to 6 recent turns to conserve context window
   const contents: Content[] = [
-    ...history.slice(-12).map((turn) => ({
-      role: turn.role === 'assistant' ? 'model' : 'user',
-      parts: [{ text: turn.text }],
+    ...history.slice(-6).map((turn) => ({
+      role: (turn.role === 'assistant' ? 'model' : 'user') as 'model' | 'user',
+      parts: [{ text: turn.text.length > 400 ? turn.text.slice(0, 400) + '...' : turn.text }],
     })),
     {
       role: 'user',
@@ -487,13 +814,59 @@ Behavior Rules:
   const toolTrace: ToolTraceEntry[] = [];
   let finalReply = '';
 
-  for (let step = 0; step < 6; step++) {
-    const response = await ai.models.generateContent({
-      model: 'gemini-4-hydrogen',
+  // ── Needle 3 fast-path: try local routing first (offline, <150ms) ───────
+  // For simple, deterministic tool calls Needle handles them without Gemini.
+  const needleCall = await needleRoute(userMessage, systemInstruction).catch(() => null);
+  if (needleCall) {
+    const { result, trace } = await executeToolCall(
+      needleCall.name,
+      needleCall.arguments as Record<string, unknown>
+    );
+    toolTrace.push({ ...trace, result });
+
+    // After Needle executes the action, ask Gemini to narrate the result naturally
+    // (cheap: 1 Gemini call instead of a full agentic loop)
+    const narrateContents: Content[] = [
+      ...contents,
+      {
+        role: 'user' as const,
+        parts: [
+          {
+            text: `Tool executed: ${needleCall.name}(${JSON.stringify(needleCall.arguments)})\nResult: ${JSON.stringify(result).slice(0, 600)}\n\nPlease summarize what just happened in 1-3 natural sentences, as Serra speaking directly to Manan.`,
+          },
+        ],
+      },
+    ];
+    try {
+      const { response: narrateResp } = await generateContentWithFallback(ai, {
+        contents: narrateContents,
+        config: { systemInstruction, maxOutputTokens: 256, temperature: 0.4 },
+      });
+      finalReply = narrateResp.text?.trim() || `Done — ${trace.summary}`;
+    } catch {
+      finalReply = trace.summary || 'Action completed.';
+    }
+    return { reply: finalReply, toolTrace };
+  }
+
+  // ── Gemini full agentic loop (up to 10 steps, never gives up) ───────────
+  let consecutiveFailures = 0;
+  const failedApproaches: string[] = []; // track what didn't work for context injection
+
+  for (let step = 0; step < 10; step++) {
+    // Inject failure context into the system if we've had errors
+    // This tells Serra to try a different approach rather than repeating the same failure
+    const adaptiveInstruction =
+      failedApproaches.length > 0
+        ? `${systemInstruction}\n\nIMPORTANT — Previous attempts that FAILED (do NOT repeat these):\n${failedApproaches.map((f, i) => `${i + 1}. ${f}`).join('\n')}\nAdapt your approach. Try an alternative method to accomplish the task.`
+        : systemInstruction;
+    const { response } = await generateContentWithFallback(ai, {
       contents,
       config: {
-        systemInstruction,
+        systemInstruction: adaptiveInstruction,
         tools: [{ functionDeclarations: TOOL_DECLARATIONS }],
+        maxOutputTokens: 1024,
+        temperature: 0.3,
       },
     });
 
@@ -514,12 +887,40 @@ Behavior Rules:
       const fnName = call.name || '';
       const fnArgs = (call.args as Record<string, unknown>) || {};
       const { result, trace } = await executeToolCall(fnName, fnArgs);
-      toolTrace.push(trace);
+      toolTrace.push({ ...trace, result });
+
+      // Track failures so Serra adapts her approach on the next step
+      if (!trace.ok) {
+        consecutiveFailures++;
+        const errSummary =
+          typeof (result as Record<string, unknown>)?.stderr === 'string'
+            ? ((result as Record<string, unknown>).stderr as string).slice(0, 200)
+            : trace.summary;
+        failedApproaches.push(`${fnName}(${JSON.stringify(fnArgs).slice(0, 120)}) → ${errSummary}`);
+      } else {
+        consecutiveFailures = 0; // Reset on success
+      }
+
       responseParts.push({
         functionResponse: {
           id: call.id,
           name: fnName,
           response: { result },
+        },
+      });
+    }
+
+    // If 3 consecutive tool failures, inject a stronger nudge to try differently
+    if (consecutiveFailures >= 3) {
+      responseParts.push({
+        functionResponse: {
+          id: 'system-nudge',
+          name: 'system',
+          response: {
+            result: {
+              note: 'Three consecutive tool failures detected. Try a completely different approach or use different commands/paths to accomplish the goal.',
+            },
+          },
         },
       });
     }
@@ -544,10 +945,10 @@ export async function generateRichAppSummaries(rootPath?: string) {
   }
 
   const ai = getGeminiClient();
-  const contexts = scanned.slice(0, 12).map((app) => {
+  const contexts = scanned.slice(0, 6).map((app) => {
     let readme = '';
     try {
-      const snippet = readFileSnippet(`${app.path}/README.md`, 1, 60);
+      const snippet = readFileSnippet(`${app.path}/README.md`, 1, 25);
       readme = snippet.content;
     } catch {
       readme = '';
@@ -556,20 +957,20 @@ export async function generateRichAppSummaries(rootPath?: string) {
       path: app.path,
       name: app.name,
       stack: app.stack,
-      scripts: app.scripts,
       description: app.description,
-      readmeSnippet: readme.slice(0, 800),
+      readmeSnippet: readme.slice(0, 250),
     };
   });
 
-  const response = await ai.models.generateContent({
-    model: 'gemini-4-hydrogen',
-    contents: `Summarize each of these Linux software projects in 2 clear, informative sentences describing what the app does, its tech stack, and key capabilities.\n\nProjects:\n${JSON.stringify(
+  const { response } = await generateContentWithFallback(ai, {
+    contents: `Summarize each Linux project in 1-2 concise sentences (what it does, stack):\n${JSON.stringify(
       contexts,
       null,
-      2
+      1
     )}`,
     config: {
+      maxOutputTokens: 800,
+      temperature: 0.2,
       responseMimeType: 'application/json',
       responseSchema: {
         type: Type.ARRAY,
@@ -605,8 +1006,7 @@ export async function transcribeAudioBase64(
   mimeType: string
 ): Promise<string> {
   const ai = getGeminiClient();
-  const response = await ai.models.generateContent({
-    model: 'gemini-3.5-transcribe',
+  const { response } = await generateContentWithFallback(ai, {
     contents: {
       parts: [
         {
@@ -616,44 +1016,54 @@ export async function transcribeAudioBase64(
           },
         },
         {
-          text: 'Transcribe the user voice command accurately as plain text. Return only the transcribed words.',
+          text: 'Transcribe this voice audio accurately as plain text. Return only the plain transcript.',
         },
       ],
+    },
+    config: {
+      maxOutputTokens: 256,
+      temperature: 0.1,
     },
   });
   return (response.text || '').trim();
 }
 
 export async function synthesizeSpeechBase64(text: string): Promise<string | null> {
-  const ai = getGeminiClient();
-  const cleanText = text.replace(/[`*_#>-]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 600);
+  const { execFile } = await import('child_process');
+  const { promisify } = await import('util');
+  const { readFileSync, unlinkSync, existsSync } = await import('fs');
+  const { join } = await import('path');
+  const { tmpdir } = await import('os');
+  const execFileAsync = promisify(execFile);
+
+  // Strip markdown noise and cap to ~350 chars so TTS is snappy
+  const cleanText = text
+    .replace(/```[\s\S]*?```/g, 'I have executed the command and displayed the output.')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/[*_#>]/g, ' ')
+    .replace(/https?:\/\/\S+/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 350);
   if (!cleanText) return null;
 
-  const response = await ai.models.generateContent({
-    model: 'gemini-3.8-flash-lite-tts',
-    contents: [
-      {
-        role: 'user',
-        parts: [
-          {
-            text: cleanText,
-            speechMetadata: {
-              style: 'Calm, concise, helpful desktop assistant',
-            },
-          },
-        ],
-      },
-    ],
-    config: {
-      responseModalities: ['AUDIO'],
-      speechConfig: {
-        voiceConfig: {
-          prebuiltVoiceConfig: { voiceName: 'Kore' },
-        },
-      },
-    },
-  });
-
-  const base64Audio = response.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
-  return base64Audio || null;
+  const outPath = join(tmpdir(), `serra_tts_${Date.now()}.mp3`);
+  try {
+    // edge-tts: natural British-executive female voice (Sonia)
+    const edgeTtsBin =
+      process.env.EDGE_TTS_BIN ||
+      '/home/noroot/.local/bin/edge-tts';
+    await execFileAsync(
+      edgeTtsBin,
+      ['--voice', 'en-GB-SoniaNeural', '--text', cleanText, '--write-media', outPath],
+      { timeout: 14000 }
+    );
+    if (!existsSync(outPath)) return null;
+    const mp3 = readFileSync(outPath);
+    unlinkSync(outPath);
+    return mp3.toString('base64');
+  } catch {
+    // Graceful fallback: client-side speechSynthesis (zero tokens)
+    return null;
+  }
 }

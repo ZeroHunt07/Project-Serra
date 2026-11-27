@@ -76,6 +76,22 @@ function createOrbWindow() {
     },
   });
 
+  // Grant microphone permission automatically — required for voice capture
+  orbWindow.webContents.session.setPermissionRequestHandler(
+    (_webContents, permission, callback) => {
+      if (permission === 'media' || permission === 'microphone') {
+        callback(true);
+      } else {
+        callback(false);
+      }
+    }
+  );
+  orbWindow.webContents.session.setPermissionCheckHandler(
+    (_webContents, permission) => {
+      return permission === 'media' || permission === 'microphone';
+    }
+  );
+
   orbWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
   orbWindow.loadURL(`${BASE_URL}/?mode=corner&native=1`);
 
@@ -96,7 +112,7 @@ function openWorkspaceWindow() {
     height: 820,
     minWidth: 900,
     minHeight: 620,
-    title: 'Kestrel — Linux Desktop Assistant',
+    title: 'Serra — Linux Executive Assistant',
     backgroundColor: '#0B0D11',
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
